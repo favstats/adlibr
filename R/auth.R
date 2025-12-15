@@ -86,33 +86,54 @@ adlibr_auth_setup <- function(platforms = NULL, force = FALSE, use_keyring = TRU
 #' @return Character. Credential value or NULL if not found
 #' @keywords internal
 get_credential <- function(key, use_keyring = TRUE) {
-  
+
+  # Validate input
+  if (is.null(key) || !is.character(key) || nchar(key) == 0) {
+    cli::cli_abort(
+      "Invalid credential key: must be a non-empty character string",
+      class = "adlibr_error_param",
+      parameter = "key",
+      call = rlang::caller_env()
+    )
+  }
+
   # Try keyring first if available
   if (use_keyring && requireNamespace("keyring", quietly = TRUE)) {
     tryCatch({
       value <- keyring::key_get(key, keyring = "adlibr")
-      if (!is.null(value) && nchar(value) > 0) {
+      # Validate retrieved value
+      if (!is.null(value) && is.character(value) && nchar(value) > 0) {
         return(value)
       }
     }, error = function(e) {
+      # Only log keyring errors if they're unexpected (not "password not found")
+      if (!grepl("password not found|not found", e$message, ignore.case = TRUE)) {
+        cli::cli_warn("Keyring error for {key}: {e$message}. Falling back to environment variable.")
+      }
       # Fall through to environment variable
     })
   }
-  
+
   # Try environment variable
   value <- Sys.getenv(key)
   if (nchar(value) > 0) {
+    # Validate the environment variable value
+    if (!is.character(value)) {
+      cli::cli_warn("Environment variable {key} has invalid type, expected character")
+      return(NULL)
+    }
     return(value)
   }
-  
+
   # For LinkedIn, also check legacy token name for backwards compatibility
   if (key == "LINKEDIN_TOKEN") {
     legacy_value <- Sys.getenv("LINKEDIN_AD_LIBRARY_TOKEN")
     if (nchar(legacy_value) > 0) {
+      cli::cli_inform("Using legacy LinkedIn token from LINKEDIN_AD_LIBRARY_TOKEN. Consider migrating to LINKEDIN_TOKEN.")
       return(legacy_value)
     }
   }
-  
+
   return(NULL)
 }
 
@@ -403,12 +424,26 @@ linkedin_oauth_flow <- function(client_id, client_secret) {
   
   # Try different ways to extract the token (httr tokens can have different structures)
   access_token <- NULL
-  
+
+  # Validate token object first
+  if (is.null(token) || !is.list(token)) {
+    cli::cli_abort(
+      c(
+        "Invalid OAuth token response",
+        "x" = "Token object is NULL or not a list",
+        "i" = "OAuth flow may have failed silently"
+      ),
+      class = "adlibr_error_auth",
+      call = rlang::caller_env()
+    )
+  }
+
+  # Try multiple token extraction paths
   if (!is.null(token$credentials$access_token)) {
     access_token <- token$credentials$access_token
     cli::cli_alert_info("Found token in credentials$access_token")
   } else if (!is.null(token$access_token)) {
-    access_token <- token$access_token  
+    access_token <- token$access_token
     cli::cli_alert_info("Found token in access_token")
   } else {
     # Print token structure for debugging
@@ -419,11 +454,36 @@ linkedin_oauth_flow <- function(client_id, client_secret) {
         cli::cli_text("Credentials fields: {paste(names(token$credentials), collapse = ', ')}")
       }
     }
-    cli::cli_abort("Could not extract access token from OAuth response")
+    cli::cli_abort(
+      c(
+        "Could not extract access token from OAuth response",
+        "x" = "Token not found in expected fields (credentials$access_token or access_token)",
+        "i" = "This may indicate an OAuth configuration issue"
+      ),
+      class = "adlibr_error_auth",
+      call = rlang::caller_env()
+    )
   }
-  
-  if (is.null(access_token) || nchar(access_token) == 0) {
-    cli::cli_abort("Empty access token received")
+
+  # Validate the extracted token
+  if (is.null(access_token)) {
+    cli::cli_abort(
+      "Access token is NULL after extraction",
+      class = "adlibr_error_auth",
+      call = rlang::caller_env()
+    )
+  }
+
+  if (!is.character(access_token) || nchar(access_token) == 0) {
+    cli::cli_abort(
+      c(
+        "Invalid access token format",
+        "x" = "Token must be a non-empty character string",
+        "i" = "Received: {class(access_token)[1]} of length {nchar(access_token)}"
+      ),
+      class = "adlibr_error_auth",
+      call = rlang::caller_env()
+    )
   }
   
   cli::cli_alert_success("OAuth flow completed successfully!")
@@ -548,25 +608,62 @@ manual_linkedin_oauth <- function(client_id, client_secret) {
 #' @return Invisible TRUE
 #' @keywords internal
 store_credential <- function(key, value, use_keyring = TRUE) {
-  
+
+  # Validate inputs
+  if (is.null(key) || !is.character(key) || nchar(key) == 0) {
+    cli::cli_abort(
+      "Invalid credential key: must be a non-empty character string",
+      class = "adlibr_error_param",
+      parameter = "key",
+      call = rlang::caller_env()
+    )
+  }
+
+  if (is.null(value) || !is.character(value) || nchar(value) == 0) {
+    cli::cli_abort(
+      "Invalid credential value: must be a non-empty character string",
+      class = "adlibr_error_param",
+      parameter = "value",
+      call = rlang::caller_env()
+    )
+  }
+
   if (use_keyring && requireNamespace("keyring", quietly = TRUE)) {
     tryCatch({
+      # Check if keyring is locked or unavailable
       keyring::key_set_with_value(key, value, keyring = "adlibr")
       cli::cli_alert_success("Stored {key} in keyring")
       return(invisible(TRUE))
     }, error = function(e) {
-      cli::cli_warn("Failed to store in keyring: {e$message}")
+      cli::cli_warn(
+        c(
+          "Failed to store {key} in keyring: {e$message}",
+          "i" = "Falling back to environment variable storage",
+          "i" = "Check if your system keyring is available and unlocked"
+        )
+      )
     })
   }
-  
+
   # Fall back to environment variable
-  env_list <- list(value)
-  names(env_list) <- key
-  do.call(Sys.setenv, env_list)
-  cli::cli_alert_info("Set {key} as environment variable for this session")
-  cli::cli_text("To persist, add to your {.file .Renviron} file:")
-  cli::cli_code("{key}={value}")
-  
+  tryCatch({
+    env_list <- list(value)
+    names(env_list) <- key
+    do.call(Sys.setenv, env_list)
+    cli::cli_alert_info("Set {key} as environment variable for this session")
+    cli::cli_text("To persist, add to your {.file .Renviron} file:")
+    cli::cli_code("{key}={value}")
+  }, error = function(e) {
+    cli::cli_abort(
+      c(
+        "Failed to store credential {key} in environment variable",
+        "x" = e$message
+      ),
+      class = "adlibr_error_auth",
+      call = rlang::caller_env()
+    )
+  })
+
   invisible(TRUE)
 }
 
