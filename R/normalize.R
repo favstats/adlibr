@@ -92,79 +92,117 @@ load_normalization_schema <- function() {
 #' @return tibble. Normalized data
 #' @keywords internal
 normalize_meta <- function(raw_data) {
-  
+
   if (is.null(raw_data$elements)) {
     return(create_empty_normalized_tibble())
   }
-  
+
   elements <- raw_data$elements
-  
+
+  # Track successful and failed normalizations
+  failed_count <- 0
+
   normalized <- purrr::map_df(elements, function(ad) {
-    
-    # Extract basic fields
-    ad_id <- safe_extract(ad, "id")
-    advertiser_id <- safe_extract(ad, "page_id")
-    advertiser_name <- safe_extract(ad, "page_name")
-    
-    # Extract dates (convert from milliseconds)
-    first_seen <- parse_api_date(safe_extract(ad, "ad_delivery_start_time"), "epoch")
-    last_seen <- parse_api_date(safe_extract(ad, "ad_delivery_stop_time"), "epoch")
-    
-    # Extract ad text (collapse multiple bodies)
-    ad_text <- collapse_list_column(safe_extract(ad, "ad_creative_bodies"))
-    
-    # Extract media info
-    media_type <- safe_extract(ad, "media_type", "unknown")
-    media_urls <- list(safe_extract(ad, "ad_snapshot_url"))
-    
-    # Extract spend and impressions (ranges)
-    spend_range <- safe_extract(ad, "spend")
-    impressions_range <- safe_extract(ad, "impressions")
-    eu_reach <- safe_extract(ad, "eu_total_reach")
-    
-    # Extract beneficiary/payer info
-    payer <- safe_extract(ad, c("beneficiary_payers", "payer"))
-    beneficiary <- safe_extract(ad, c("beneficiary_payers", "beneficiary"))
-    
-    # Extract targeting info
-    targeting_age <- list(safe_extract(ad, "target_ages", character(0)))
-    targeting_gender <- list(safe_extract(ad, "target_gender", character(0)))
-    targeting_locations <- list(safe_extract(ad, "target_locations", character(0)))
-    
-    # Extract countries from impressions
-    impression_countries <- safe_extract(ad, "impressions_by_country")
-    countries <- if (!is.null(impression_countries)) {
-      list(purrr::map_chr(impression_countries, ~ safe_extract(.x, "country", "")))
-    } else {
-      list(character(0))
-    }
-    
-    tibble::tibble(
-      ad_id = as.character(ad_id),
-      advertiser_id = as.character(advertiser_id),
-      advertiser_name = as.character(advertiser_name),
-      payer = as.character(payer),
-      beneficiary = as.character(beneficiary),
-      status = NA_character_,
-      first_seen = first_seen,
-      last_seen = last_seen,
-      ad_text = as.character(ad_text),
-      media_type = as.character(media_type),
-      media_urls = media_urls,
-      landing_url = NA_character_,
-      countries = countries,
-      languages = list(character(0)),
-      spend_range = as.character(spend_range),
-      impressions_range = as.character(impressions_range),
-      eu_reach = as.character(eu_reach),
-      targeting_age = targeting_age,
-      targeting_gender = targeting_gender,
-      targeting_locations = targeting_locations,
-      targeting_other = list(character(0)),
-      extra_json = list(ad)
-    )
+
+    # Wrap individual ad normalization in error handling
+    tryCatch({
+      # Extract basic fields
+      ad_id <- safe_extract(ad, "id")
+      advertiser_id <- safe_extract(ad, "page_id")
+      advertiser_name <- safe_extract(ad, "page_name")
+
+      # Extract dates (convert from milliseconds)
+      first_seen <- tryCatch({
+        parse_api_date(safe_extract(ad, "ad_delivery_start_time"), "epoch")
+      }, error = function(e) {
+        cli::cli_warn("Failed to parse Meta ad start date for ad {ad_id}: {e$message}")
+        as.POSIXct(NA)
+      })
+
+      last_seen <- tryCatch({
+        parse_api_date(safe_extract(ad, "ad_delivery_stop_time"), "epoch")
+      }, error = function(e) {
+        cli::cli_warn("Failed to parse Meta ad end date for ad {ad_id}: {e$message}")
+        as.POSIXct(NA)
+      })
+
+      # Extract ad text (collapse multiple bodies)
+      ad_text <- tryCatch({
+        collapse_list_column(safe_extract(ad, "ad_creative_bodies"))
+      }, error = function(e) {
+        NA_character_
+      })
+
+      # Extract media info
+      media_type <- safe_extract(ad, "media_type", "unknown")
+      media_urls <- list(safe_extract(ad, "ad_snapshot_url"))
+
+      # Extract spend and impressions (ranges)
+      spend_range <- safe_extract(ad, "spend")
+      impressions_range <- safe_extract(ad, "impressions")
+      eu_reach <- safe_extract(ad, "eu_total_reach")
+
+      # Extract beneficiary/payer info
+      payer <- safe_extract(ad, c("beneficiary_payers", "payer"))
+      beneficiary <- safe_extract(ad, c("beneficiary_payers", "beneficiary"))
+
+      # Extract targeting info
+      targeting_age <- list(safe_extract(ad, "target_ages", character(0)))
+      targeting_gender <- list(safe_extract(ad, "target_gender", character(0)))
+      targeting_locations <- list(safe_extract(ad, "target_locations", character(0)))
+
+      # Extract countries from impressions
+      impression_countries <- safe_extract(ad, "impressions_by_country")
+      countries <- tryCatch({
+        if (!is.null(impression_countries)) {
+          list(purrr::map_chr(impression_countries, ~ safe_extract(.x, "country", "")))
+        } else {
+          list(character(0))
+        }
+      }, error = function(e) {
+        list(character(0))
+      })
+
+      tibble::tibble(
+        ad_id = as.character(ad_id),
+        advertiser_id = as.character(advertiser_id),
+        advertiser_name = as.character(advertiser_name),
+        payer = as.character(payer),
+        beneficiary = as.character(beneficiary),
+        status = NA_character_,
+        first_seen = first_seen,
+        last_seen = last_seen,
+        ad_text = as.character(ad_text),
+        media_type = as.character(media_type),
+        media_urls = media_urls,
+        landing_url = NA_character_,
+        countries = countries,
+        languages = list(character(0)),
+        spend_range = as.character(spend_range),
+        impressions_range = as.character(impressions_range),
+        eu_reach = as.character(eu_reach),
+        targeting_age = targeting_age,
+        targeting_gender = targeting_gender,
+        targeting_locations = targeting_locations,
+        targeting_other = list(character(0)),
+        extra_json = list(ad)
+      )
+    }, error = function(e) {
+      # Log the failed ad but continue processing others
+      ad_id <- safe_extract(ad, "id", "unknown")
+      failed_count <<- failed_count + 1
+      cli::cli_warn("Failed to normalize Meta ad {ad_id}: {e$message}")
+
+      # Return NULL to skip this ad
+      NULL
+    })
   })
-  
+
+  # Inform user if some ads failed
+  if (failed_count > 0) {
+    cli::cli_alert_warning("Failed to normalize {failed_count} Meta ad{?s} (see warnings above)")
+  }
+
   return(normalized)
 }
 
@@ -174,67 +212,100 @@ normalize_meta <- function(raw_data) {
 #' @return tibble. Normalized data
 #' @keywords internal
 normalize_tiktok <- function(raw_data) {
-  
+
   if (is.null(raw_data$data) || is.null(raw_data$data$ads)) {
     return(create_empty_normalized_tibble())
   }
-  
+
   ads <- raw_data$data$ads
-  
+
+  # Track failed normalizations
+  failed_count <- 0
+
   normalized <- purrr::map_df(ads, function(ad) {
-    
-    ad_id <- safe_extract(ad, c("ad", "id"))
-    advertiser_id <- safe_extract(ad, c("advertiser", "business_id"))
-    advertiser_name <- safe_extract(ad, c("advertiser", "business_name"))
-    
-    first_seen <- parse_api_date(safe_extract(ad, c("ad", "first_shown_date")))
-    last_seen <- parse_api_date(safe_extract(ad, c("ad", "last_shown_date")))
-    
-    status <- safe_extract(ad, c("ad", "status"))
-    
-    # Extract media URLs
-    video_urls <- safe_extract(ad, c("ad", "videos"), list())
-    image_urls <- safe_extract(ad, c("ad", "image_urls"), character(0))
-    media_urls <- list(c(
-      purrr::map_chr(video_urls, ~ safe_extract(.x, "url", "")),
-      image_urls
-    ))
-    
-    # Extract reach data
-    impressions_range <- safe_extract(ad, c("reach", "unique_users_seen"))
-    
-    # Extract targeting
-    targeting_info <- safe_extract(ad, c("ad_group", "targeting_info"))
-    targeting_age <- list(safe_extract(targeting_info, "age", character(0)))
-    targeting_gender <- list(safe_extract(targeting_info, "gender", character(0)))
-    targeting_locations <- list(safe_extract(targeting_info, "country", character(0)))
-    
-    tibble::tibble(
-      ad_id = as.character(ad_id),
-      advertiser_id = as.character(advertiser_id),
-      advertiser_name = as.character(advertiser_name),
-      payer = NA_character_,
-      beneficiary = NA_character_,
-      status = as.character(status),
-      first_seen = first_seen,
-      last_seen = last_seen,
-      ad_text = NA_character_,
-      media_type = if(length(unlist(media_urls)) > 0) "video" else "unknown",
-      media_urls = media_urls,
-      landing_url = NA_character_,
-      countries = list(character(0)),
-      languages = list(character(0)),
-      spend_range = NA_character_,
-      impressions_range = as.character(impressions_range),
-      eu_reach = NA_character_,
-      targeting_age = targeting_age,
-      targeting_gender = targeting_gender,
-      targeting_locations = targeting_locations,
-      targeting_other = list(character(0)),
-      extra_json = list(ad)
-    )
+
+    tryCatch({
+      ad_id <- safe_extract(ad, c("ad", "id"))
+      advertiser_id <- safe_extract(ad, c("advertiser", "business_id"))
+      advertiser_name <- safe_extract(ad, c("advertiser", "business_name"))
+
+      first_seen <- tryCatch({
+        parse_api_date(safe_extract(ad, c("ad", "first_shown_date")))
+      }, error = function(e) {
+        cli::cli_warn("Failed to parse TikTok ad start date for ad {ad_id}: {e$message}")
+        as.POSIXct(NA)
+      })
+
+      last_seen <- tryCatch({
+        parse_api_date(safe_extract(ad, c("ad", "last_shown_date")))
+      }, error = function(e) {
+        cli::cli_warn("Failed to parse TikTok ad end date for ad {ad_id}: {e$message}")
+        as.POSIXct(NA)
+      })
+
+      status <- safe_extract(ad, c("ad", "status"))
+
+      # Extract media URLs with error handling
+      media_urls <- tryCatch({
+        video_urls <- safe_extract(ad, c("ad", "videos"), list())
+        image_urls <- safe_extract(ad, c("ad", "image_urls"), character(0))
+        list(c(
+          purrr::map_chr(video_urls, ~ safe_extract(.x, "url", "")),
+          image_urls
+        ))
+      }, error = function(e) {
+        list(character(0))
+      })
+
+      # Extract reach data
+      impressions_range <- safe_extract(ad, c("reach", "unique_users_seen"))
+
+      # Extract targeting
+      targeting_info <- safe_extract(ad, c("ad_group", "targeting_info"))
+      targeting_age <- list(safe_extract(targeting_info, "age", character(0)))
+      targeting_gender <- list(safe_extract(targeting_info, "gender", character(0)))
+      targeting_locations <- list(safe_extract(targeting_info, "country", character(0)))
+
+      tibble::tibble(
+        ad_id = as.character(ad_id),
+        advertiser_id = as.character(advertiser_id),
+        advertiser_name = as.character(advertiser_name),
+        payer = NA_character_,
+        beneficiary = NA_character_,
+        status = as.character(status),
+        first_seen = first_seen,
+        last_seen = last_seen,
+        ad_text = NA_character_,
+        media_type = if(length(unlist(media_urls)) > 0) "video" else "unknown",
+        media_urls = media_urls,
+        landing_url = NA_character_,
+        countries = list(character(0)),
+        languages = list(character(0)),
+        spend_range = NA_character_,
+        impressions_range = as.character(impressions_range),
+        eu_reach = NA_character_,
+        targeting_age = targeting_age,
+        targeting_gender = targeting_gender,
+        targeting_locations = targeting_locations,
+        targeting_other = list(character(0)),
+        extra_json = list(ad)
+      )
+    }, error = function(e) {
+      # Log the failed ad but continue processing others
+      ad_id <- safe_extract(ad, c("ad", "id"), "unknown")
+      failed_count <<- failed_count + 1
+      cli::cli_warn("Failed to normalize TikTok ad {ad_id}: {e$message}")
+
+      # Return NULL to skip this ad
+      NULL
+    })
   })
-  
+
+  # Inform user if some ads failed
+  if (failed_count > 0) {
+    cli::cli_alert_warning("Failed to normalize {failed_count} TikTok ad{?s} (see warnings above)")
+  }
+
   return(normalized)
 }
 

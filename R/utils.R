@@ -24,12 +24,27 @@ create_user_agent <- function() {
 #' @return Logical. TRUE if internet is available
 #' @keywords internal
 check_internet <- function(timeout = 5) {
+
+  # Validate timeout parameter
+  if (!is.numeric(timeout) || timeout <= 0) {
+    cli::cli_warn("Invalid timeout value {timeout}, using default of 5 seconds")
+    timeout <- 5
+  }
+
   tryCatch({
     con <- url("https://www.google.com", timeout = timeout)
-    on.exit(close(con))
+    on.exit(close(con), add = TRUE)
     readLines(con, n = 1, warn = FALSE)
     return(TRUE)
   }, error = function(e) {
+    # Log the specific error for debugging
+    cli::cli_warn(
+      c(
+        "Internet connection check failed",
+        "x" = e$message,
+        "i" = "Some API operations may fail without internet connectivity"
+      )
+    )
     return(FALSE)
   })
 }
@@ -50,21 +65,32 @@ sanitize_string <- function(x, encode_spaces = TRUE) {
   if (is.null(x) || length(x) == 0) {
     return(NULL)
   }
-  
-  # Convert to UTF-8 and trim whitespace
-  x <- stringi::stri_enc_toutf8(x)
-  x <- stringi::stri_trim_both(x)
-  
-  # Remove or replace problematic characters
-  x <- gsub("[\\r\\n\\t]", " ", x)  # Replace line breaks with spaces
-  x <- gsub("\\s+", " ", x)         # Collapse multiple spaces
-  
-  # URL encode if requested
-  if (encode_spaces) {
-    x <- gsub(" ", "%20", x)
-  }
-  
-  return(x)
+
+  tryCatch({
+    # Convert to UTF-8 and trim whitespace
+    x <- stringi::stri_enc_toutf8(x)
+    x <- stringi::stri_trim_both(x)
+
+    # Remove or replace problematic characters
+    x <- gsub("[\\r\\n\\t]", " ", x)  # Replace line breaks with spaces
+    x <- gsub("\\s+", " ", x)         # Collapse multiple spaces
+
+    # URL encode if requested
+    if (encode_spaces) {
+      x <- gsub(" ", "%20", x)
+    }
+
+    return(x)
+  }, error = function(e) {
+    cli::cli_warn(
+      c(
+        "Failed to sanitize string",
+        "x" = e$message,
+        "i" = "Returning original value"
+      )
+    )
+    return(x)
+  })
 }
 
 #' Convert Date to API Format
@@ -84,33 +110,66 @@ format_date_for_api <- function(date, format = "iso", platform = NULL) {
   if (is.null(date)) {
     return(NULL)
   }
-  
-  # Convert to date object
+
+  # Convert to date object with detailed error message
   date_obj <- tryCatch({
     clock::as_date(date)
   }, error = function(e) {
-    cli::cli_abort("Invalid date format: {.val {date}}")
+    cli::cli_abort(
+      c(
+        "Invalid date format: {.val {date}}",
+        "x" = e$message,
+        "i" = "Expected format: Date object, POSIXct, or ISO date string (YYYY-MM-DD)"
+      ),
+      class = "adlibr_error_param",
+      parameter = "date",
+      value = date,
+      call = rlang::caller_env()
+    )
   })
-  
-  switch(format,
-    "iso" = clock::date_format(date_obj, format = "%Y-%m-%d"),
-    "epoch" = as.numeric(as.POSIXct(date_obj)) * 1000,  # Milliseconds
-    "custom" = {
-      if (is.null(platform)) {
-        return(clock::date_format(date_obj, format = "%Y-%m-%d"))
-      }
-      
-      # Platform-specific date formatting
-      switch(platform,
-        "meta" = clock::date_format(date_obj, format = "%Y-%m-%d"),
-        "tiktok" = clock::date_format(date_obj, format = "%Y-%m-%d"),
-        "microsoft" = clock::date_format(date_obj, format = "%Y-%m-%d"),
-        "apple" = "LAST_90_DAYS",  # Apple uses presets
-        clock::date_format(date_obj, format = "%Y-%m-%d")
-      )
-    },
-    clock::date_format(date_obj, format = "%Y-%m-%d")
-  )
+
+  # Format the date with error handling
+  tryCatch({
+    switch(format,
+      "iso" = clock::date_format(date_obj, format = "%Y-%m-%d"),
+      "epoch" = {
+        epoch_time <- as.numeric(as.POSIXct(date_obj)) * 1000  # Milliseconds
+        if (is.na(epoch_time)) {
+          cli::cli_abort(
+            "Failed to convert date to epoch timestamp",
+            class = "adlibr_error_param",
+            call = rlang::caller_env()
+          )
+        }
+        epoch_time
+      },
+      "custom" = {
+        if (is.null(platform)) {
+          return(clock::date_format(date_obj, format = "%Y-%m-%d"))
+        }
+
+        # Platform-specific date formatting
+        switch(platform,
+          "meta" = clock::date_format(date_obj, format = "%Y-%m-%d"),
+          "tiktok" = clock::date_format(date_obj, format = "%Y-%m-%d"),
+          "microsoft" = clock::date_format(date_obj, format = "%Y-%m-%d"),
+          "apple" = "LAST_90_DAYS",  # Apple uses presets
+          clock::date_format(date_obj, format = "%Y-%m-%d")
+        )
+      },
+      clock::date_format(date_obj, format = "%Y-%m-%d")
+    )
+  }, error = function(e) {
+    cli::cli_abort(
+      c(
+        "Failed to format date for API",
+        "x" = e$message,
+        "i" = "Format: {format}, Platform: {platform %||% 'none'}"
+      ),
+      class = "adlibr_error_param",
+      call = rlang::caller_env()
+    )
+  })
 }
 
 #' Parse Date from API Response
@@ -174,22 +233,56 @@ normalize_country_codes <- function(countries) {
   if (is.null(countries) || length(countries) == 0) {
     return(character(0))
   }
-  
-  # Convert to uppercase and trim
-  countries <- toupper(stringi::stri_trim_both(countries))
-  
-  # Remove empty strings
-  countries <- countries[countries != ""]
-  
-  # Validate format (2 letters)
-  valid_countries <- countries[grepl("^[A-Z]{2}$", countries)]
-  
-  if (length(valid_countries) != length(countries)) {
-    invalid <- setdiff(countries, valid_countries)
-    cli::cli_warn("Invalid country codes removed: {.val {invalid}}")
+
+  # Validate input type
+  if (!is.character(countries)) {
+    cli::cli_abort(
+      c(
+        "Invalid country codes input type",
+        "x" = "Expected character vector, got {class(countries)[1]}",
+        "i" = "Country codes must be 2-letter ISO 3166-1 alpha-2 codes"
+      ),
+      class = "adlibr_error_param",
+      parameter = "countries",
+      call = rlang::caller_env()
+    )
   }
-  
-  return(valid_countries)
+
+  tryCatch({
+    # Convert to uppercase and trim
+    countries <- toupper(stringi::stri_trim_both(countries))
+
+    # Remove empty strings
+    countries <- countries[countries != ""]
+
+    if (length(countries) == 0) {
+      return(character(0))
+    }
+
+    # Validate format (2 letters)
+    valid_countries <- countries[grepl("^[A-Z]{2}$", countries)]
+
+    if (length(valid_countries) != length(countries)) {
+      invalid <- setdiff(countries, valid_countries)
+      cli::cli_warn(
+        c(
+          "Invalid country codes removed: {.val {invalid}}",
+          "i" = "Country codes must be 2-letter ISO 3166-1 alpha-2 codes (e.g., 'US', 'GB', 'DE')"
+        )
+      )
+    }
+
+    return(valid_countries)
+  }, error = function(e) {
+    cli::cli_abort(
+      c(
+        "Failed to normalize country codes",
+        "x" = e$message
+      ),
+      class = "adlibr_error_param",
+      call = rlang::caller_env()
+    )
+  })
 }
 
 #' Create Empty Normalized Tibble

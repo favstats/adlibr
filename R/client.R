@@ -437,32 +437,74 @@ extract_next_page_token <- function(parsed, platform) {
 }
 
 #' Parse Platform Response
-#' 
+#'
 #' @description
 #' Dispatches to platform-specific response parser.
-#' 
+#'
 #' @param response Raw API response
 #' @param platform Character. Platform name
 #' @param operation Character. Operation type
-#' 
+#'
 #' @return List. Parsed response
 #' @keywords internal
 parse_platform_response <- function(response, platform, operation) {
-  
-  switch(platform,
-    "meta" = parse_meta_response(response),
-    "tiktok" = parse_tiktok_response(response, operation),
-    "linkedin" = parse_linkedin_response(response, operation),
-    "apple" = parse_apple_response(response, operation),
-    "amazon" = parse_amazon_response(response, operation),
-    "google" = parse_google_bq_response(response, operation),
-    "booking" = parse_booking_response(response, operation),
-    "pinterest" = parse_pinterest_response(response, operation),
-    "snapchat" = parse_snapchat_response(response, operation),
-    "x" = parse_x_response(response, operation),
-    "microsoft" = parse_microsoft_response(response, operation),
-    # Default JSON parsing
-    httr2::resp_body_json(response)
-  )
+
+  # Wrap parsing in error handling to provide clear error messages
+  tryCatch({
+    switch(platform,
+      "meta" = parse_meta_response(response),
+      "tiktok" = parse_tiktok_response(response, operation),
+      "linkedin" = parse_linkedin_response(response, operation),
+      "apple" = parse_apple_response(response, operation),
+      "amazon" = parse_amazon_response(response, operation),
+      "google" = parse_google_bq_response(response, operation),
+      "booking" = parse_booking_response(response, operation),
+      "pinterest" = parse_pinterest_response(response, operation),
+      "snapchat" = parse_snapchat_response(response, operation),
+      "x" = parse_x_response(response, operation),
+      "microsoft" = parse_microsoft_response(response, operation),
+      # Default JSON parsing with error handling
+      {
+        tryCatch({
+          httr2::resp_body_json(response)
+        }, error = function(e) {
+          # Try to get response as string for better error message
+          response_text <- tryCatch({
+            httr2::resp_body_string(response)
+          }, error = function(e2) {
+            "Unable to read response body"
+          })
+
+          cli::cli_abort(
+            c(
+              "Failed to parse JSON response from {platform}",
+              "x" = "JSON parsing error: {e$message}",
+              "i" = "Response preview: {substr(response_text, 1, 200)}"
+            ),
+            class = "adlibr_error_api",
+            platform = platform,
+            call = rlang::caller_env()
+          )
+        })
+      }
+    )
+  }, error = function(e) {
+    # If error is already an adlibr error, re-throw it
+    if (inherits(e, "adlibr_error")) {
+      stop(e)
+    }
+
+    # Otherwise wrap in a new error with context
+    cli::cli_abort(
+      c(
+        "Failed to parse {platform} API response for operation '{operation}'",
+        "x" = e$message
+      ),
+      class = "adlibr_error_api",
+      platform = platform,
+      operation = operation,
+      call = rlang::caller_env()
+    )
+  })
 }
 
